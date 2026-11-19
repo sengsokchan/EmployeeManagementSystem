@@ -23,6 +23,19 @@ internal static class ControllerResult
             KeyNotFoundException notFound => NotFoundResult(controller, notFound.Message),
             InvalidOperationException invalid => controller.BadRequest(new { message = invalid.Message }),
             ArgumentException argument => controller.BadRequest(new { message = argument.Message }),
-            _ => controller.StatusCode(StatusCodes.Status500InternalServerError, new { message = exception.Message })
+            _ => ServerError(controller, exception)
         };
+
+    private static IActionResult ServerError(ControllerBase controller, Exception exception)
+    {
+        // Log the real cause (Cloud Logging); never send SQL/internal details to the browser.
+        controller.HttpContext.RequestServices
+            .GetRequiredService<ILoggerFactory>()
+            .CreateLogger("HrManagementSystem.Api")
+            .LogError(exception, "Unhandled error on {Method} {Path}", controller.Request.Method, controller.Request.Path);
+
+        return controller.StatusCode(
+            StatusCodes.Status500InternalServerError,
+            new { message = "Something went wrong. Please try again or contact HR Admin." });
+    }
 }

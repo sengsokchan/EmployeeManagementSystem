@@ -7,9 +7,10 @@ public sealed class TokenAuthenticationMiddleware(RequestDelegate next)
     public async Task InvokeAsync(
         HttpContext context,
         ITokenService tokenService,
-        IHrRepository repository,
         IConfiguration configuration)
     {
+        // The repository is resolved only once a valid token is seen: creating it opens the database,
+        // which anonymous requests (health checks, missing/invalid tokens) must not need.
         if (context.Request.Path.StartsWithSegments("/api") &&
             !context.Request.Path.StartsWithSegments("/api/auth/login") &&
             !context.Request.Path.StartsWithSegments("/api/auth/forgot-password"))
@@ -23,6 +24,7 @@ public sealed class TokenAuthenticationMiddleware(RequestDelegate next)
                 var idleMinutes = int.TryParse(configuration["Auth:IdleMinutes"], out var minutes) && minutes > 0
                     ? minutes
                     : 15;
+                var repository = context.RequestServices.GetRequiredService<IHrRepository>();
                 var session = repository.AuthorizeSession(user.UserId, user.SecurityStamp, idleMinutes);
                 if (session == SessionCheckResult.Allowed)
                 {

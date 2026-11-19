@@ -36,11 +36,18 @@ public sealed class SqlHrRepository : IHrRepository, ILeaveDecisionRepository
     private List<PayrollRun>? _payrollRuns;
     private List<AuditLog>? _auditLogs;
 
+    // Cached lists are per instance. Cloud Run can run several instances, and a write on one
+    // instance only clears that instance's cache, so every cache also expires after a short TTL.
+    private readonly TimeSpan _cacheTtl;
+    private long _cacheStartedAtTicks = DateTime.UtcNow.Ticks;
+
     public SqlHrRepository(IConfiguration configuration, IBusinessClock clock)
     {
         _connectionString = configuration.GetConnectionString("DefaultConnection")
             ?? throw new InvalidOperationException("Connection string 'DefaultConnection' is missing.");
         _clock = clock;
+        _cacheTtl = TimeSpan.FromSeconds(
+            int.TryParse(configuration["Data:CacheSeconds"], out var cacheSeconds) && cacheSeconds >= 0 ? cacheSeconds : 10);
         _usesUsernameColumn = ColumnExists("dbo.Users", "Username") && !ColumnExists("dbo.Users", "Email");
         _usesRoleNameColumn = ColumnExists("dbo.Roles", "RoleName") && !ColumnExists("dbo.Roles", "Name");
         _hasRolePermissionTables = TableExists("dbo.Permissions") && TableExists("dbo.RolePermissions");
@@ -64,31 +71,31 @@ public sealed class SqlHrRepository : IHrRepository, ILeaveDecisionRepository
         EnsurePayrollWritePermission();
     }
 
-    public IReadOnlyList<Branch> Branches => _branches ??= Query(
+    public IReadOnlyList<Branch> Branches => Slot(ref _branches) ??= Query(
         _usesLegacyBranchColumns
             ? "SELECT Id, BranchName, Location, CAST(NULL AS DECIMAL(10,7)), CAST(NULL AS DECIMAL(10,7)) FROM Branches ORDER BY BranchName"
             : "SELECT Id, Name, Address, Latitude, Longitude FROM Branches ORDER BY Name",
         reader => new Branch(reader.GetInt32(0), reader.GetString(1), NullableString(reader, 2), NullableDecimal(reader, 3) ?? 0, NullableDecimal(reader, 4) ?? 0));
 
-    public IReadOnlyList<Department> Departments => _departments ??= Query(
+    public IReadOnlyList<Department> Departments => Slot(ref _departments) ??= Query(
         _usesLegacyDepartmentColumns
             ? "SELECT Id, DepartmentName FROM Departments ORDER BY DepartmentName"
             : "SELECT Id, Name FROM Departments ORDER BY Name",
         reader => new Department(reader.GetInt32(0), reader.GetString(1)));
 
-    public IReadOnlyList<Position> Positions => _positions ??= Query(
+    public IReadOnlyList<Position> Positions => Slot(ref _positions) ??= Query(
         _usesLegacyPositionColumns
             ? "SELECT Id, CAST(0 AS INT) AS DepartmentId, PositionName AS Title FROM Positions ORDER BY PositionName"
             : "SELECT Id, DepartmentId, Title FROM Positions ORDER BY Title",
         reader => new Position(reader.GetInt32(0), reader.GetInt32(1), reader.GetString(2)));
 
-    public IReadOnlyList<Role> Roles => _roles ??= Query(
+    public IReadOnlyList<Role> Roles => Slot(ref _roles) ??= Query(
         _usesRoleNameColumn
             ? "SELECT Id, RoleName FROM Roles ORDER BY RoleName"
             : "SELECT Id, Name FROM Roles ORDER BY Name",
         reader => new Role(reader.GetInt32(0), reader.GetString(1)));
 
-    public IReadOnlyList<UserAccount> Users => _users ??= Query(
+    public IReadOnlyList<UserAccount> Users => Slot(ref _users) ??= Query(
         _usesUsernameColumn
             ? "SELECT Id, EmployeeId, RoleId, Username AS Email, PasswordHash, IsActive, MustChangePassword, SecurityStamp FROM Users ORDER BY Id"
             : "SELECT Id, EmployeeId, RoleId, Email, PasswordHash, IsActive, MustChangePassword, SecurityStamp FROM Users ORDER BY Id",
@@ -102,7 +109,7 @@ public sealed class SqlHrRepository : IHrRepository, ILeaveDecisionRepository
             reader.GetBoolean(6),
             reader.IsDBNull(7) ? string.Empty : reader.GetString(7)));
 
-    public IReadOnlyList<Employee> Employees => _employees ??= Query(
+    public IReadOnlyList<Employee> Employees => Slot(ref _employees) ??= Query(
         _usesLegacyEmployeeColumns
             ? """
               SELECT Id,
@@ -159,7 +166,7 @@ public sealed class SqlHrRepository : IHrRepository, ILeaveDecisionRepository
             reader.GetDateTime(19),
             NullableDateTime(reader, 20)));
 
-    public IReadOnlyList<AttendanceRecord> Attendance => _attendance ??= Query(
+    public IReadOnlyList<AttendanceRecord> Attendance => Slot(ref _attendance) ??= Query(
         _usesLegacyAttendanceColumns
             ? """
               SELECT Id, EmployeeId, WorkDate, ClockIn, ClockOut,
@@ -190,7 +197,7 @@ public sealed class SqlHrRepository : IHrRepository, ILeaveDecisionRepository
             reader.GetInt32(9),
             reader.GetInt32(10)));
 
-    public IReadOnlyList<LeaveRequest> LeaveRequests => _leaveRequests ??= Query(
+    public IReadOnlyList<LeaveRequest> LeaveRequests => Slot(ref _leaveRequests) ??= Query(
         _usesLegacyLeaveTable
             ? """
               SELECT Id, EmployeeId, LeaveType, StartDate, EndDate,
@@ -213,7 +220,7 @@ public sealed class SqlHrRepository : IHrRepository, ILeaveDecisionRepository
               """,
         reader => MapLeave(reader));
 
-    public IReadOnlyList<PayrollRun> PayrollRuns => _payrollRuns ??= Query(
+    public IReadOnlyList<PayrollRun> PayrollRuns => Slot(ref _payrollRuns) ??= Query(
         _usesLegacyPayrollColumns
             ? """
               SELECT Id, EmployeeId,
@@ -247,7 +254,7 @@ public sealed class SqlHrRepository : IHrRepository, ILeaveDecisionRepository
             reader.GetDecimal(9),
             ParseEnum<PayrollStatus>(reader.GetString(10))));
 
-    public IReadOnlyList<AuditLog> AuditLogs => _auditLogs ??= Query(
+    public IReadOnlyList<AuditLog> AuditLogs => Slot(ref _auditLogs) ??= Query(
         _usesLegacyAuditColumns
             ? "SELECT Id, UserId, Action, '' AS EntityName, '' AS EntityId, '' AS Details, ActionDate AS CreatedAt FROM AuditLogs ORDER BY ActionDate DESC"
             : "SELECT Id, UserId, Action, EntityName, EntityId, Details, CreatedAt FROM AuditLogs ORDER BY CreatedAt DESC",
@@ -303,12 +310,9 @@ public sealed class SqlHrRepository : IHrRepository, ILeaveDecisionRepository
                 "leave.read", "leave.approve.manager",
                 "payroll.read"
             },
-            "Employee" => new[]
-            {
-                "attendance.read",
-                "leave.read",
-                "payroll.read"
-            },
+            // Employees are self-service only (matches seed.sql). The services treat *.read as
+            // "read everyone's records", so granting them here exposed all salaries and leave.
+            "Employee" => Array.Empty<string>(),
             _ => Array.Empty<string>()
         };
     }
@@ -916,7 +920,7 @@ public sealed class SqlHrRepository : IHrRepository, ILeaveDecisionRepository
             new SqlParameter("@Deduction", run.Deduction),
             new SqlParameter("@OvertimePay", run.OvertimePay),
             new SqlParameter("@NetSalary", run.NetSalary),
-            new SqlParameter("@PaidAt", run.Status == PayrollStatus.Paid ? DateTime.Now : DBNull.Value),
+            new SqlParameter("@PaidAt", run.Status == PayrollStatus.Paid ? _clock.LocalNow : DBNull.Value),
             new SqlParameter("@Status", run.Status.ToString()));
 
         InvalidateCachedLists();
@@ -948,8 +952,16 @@ public sealed class SqlHrRepository : IHrRepository, ILeaveDecisionRepository
         return PayrollRuns.FirstOrDefault(p => p.Id == id);
     }
 
+    private ref List<T>? Slot<T>(ref List<T>? field)
+    {
+        var startedAt = Interlocked.Read(ref _cacheStartedAtTicks);
+        if (DateTime.UtcNow.Ticks - startedAt > _cacheTtl.Ticks) InvalidateCachedLists();
+        return ref field;
+    }
+
     private void InvalidateCachedLists()
     {
+        Interlocked.Exchange(ref _cacheStartedAtTicks, DateTime.UtcNow.Ticks);
         _branches = null;
         _departments = null;
         _positions = null;

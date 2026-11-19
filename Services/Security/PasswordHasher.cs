@@ -35,8 +35,21 @@ public sealed class PasswordHasher : IPasswordHasher
             return false;
         }
 
-        var salt = Convert.FromBase64String(parts[2]);
-        var expected = Convert.FromBase64String(parts[3]);
+        if (iterations < 1 || iterations > 10_000_000) return false;
+
+        byte[] salt, expected;
+        try
+        {
+            salt = Convert.FromBase64String(parts[2]);
+            expected = Convert.FromBase64String(parts[3]);
+        }
+        catch (FormatException)
+        {
+            return false; // corrupt stored hash: deny instead of crashing the login request
+        }
+
+        if (expected.Length == 0) return false;
+
         var actual = Rfc2898DeriveBytes.Pbkdf2(
             password,
             salt,

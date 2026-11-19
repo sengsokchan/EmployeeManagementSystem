@@ -11,6 +11,6 @@ public sealed class DashboardController(IDashboardService service) : ControllerB
     public IActionResult GetDashboard()
     {
         var user = ControllerResult.RequireUser(this);
-        return user is null ? ControllerResult.UnauthorizedResult(this) : Ok(service.GetDashboard());
+        return user is null ? ControllerResult.UnauthorizedResult(this) : Ok(service.GetDashboard(user));
     }
 }

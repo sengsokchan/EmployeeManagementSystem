@@ -2,7 +2,7 @@ using HrManagementSystem.Domain;
 
 namespace HrManagementSystem.Application.Services;
 
-public sealed class LeaveService(IHrRepository repository) : ILeaveService
+public sealed class LeaveService(IHrRepository repository, IBusinessClock clock) : ILeaveService
 {
     public PagedResult<LeaveView> GetLeaveRequests(UserContext user, ListQuery query)
     {
@@ -54,15 +54,38 @@ public sealed class LeaveService(IHrRepository repository) : ILeaveService
         var leave = repository.LeaveRequests.FirstOrDefault(l => l.Id == id);
         if (leave is null) return null;
 
-        var decision = request.Decision.Trim().Equals("approve", StringComparison.OrdinalIgnoreCase)
-            ? LeaveStatus.Approved
-            : LeaveStatus.Rejected;
+        var decisionText = (request.Decision ?? string.Empty).Trim();
+        var approve = decisionText.Equals("approve", StringComparison.OrdinalIgnoreCase);
+        if (!approve && !decisionText.Equals("reject", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("Decision must be 'approve' or 'reject'.");
+        }
+
+        if (leave.Status is not (LeaveStatus.Pending or LeaveStatus.ManagerApproved))
+        {
+            throw new InvalidOperationException($"This leave request is already {leave.Status} and cannot be decided again.");
+        }
+
+        // Nobody approves or rejects their own leave.
+        if (user.EmployeeId is not null && leave.EmployeeId == user.EmployeeId)
+        {
+            throw new UnauthorizedAccessException();
+        }
+
+        var decision = approve ? LeaveStatus.Approved : LeaveStatus.Rejected;
 
         if (user.Role == "Manager" && leave.Status == LeaveStatus.Pending)
         {
-            decision = request.Decision.Trim().Equals("approve", StringComparison.OrdinalIgnoreCase)
-                ? LeaveStatus.ManagerApproved
-                : LeaveStatus.Rejected;
+            if (!AuthorizationRules.Can(user, "leave.approve.manager")) throw new UnauthorizedAccessException();
+
+            // A manager may only decide for staff that report to them (or staff with no manager set).
+            var employee = repository.Employees.FirstOrDefault(e => e.Id == leave.EmployeeId);
+            if (employee?.ManagerId is not null && employee.ManagerId != user.EmployeeId)
+            {
+                throw new UnauthorizedAccessException();
+            }
+
+            decision = approve ? LeaveStatus.ManagerApproved : LeaveStatus.Rejected;
         }
         else if (!AuthorizationRules.Can(user, "leave.approve.hr"))
         {
@@ -94,7 +117,7 @@ public sealed class LeaveService(IHrRepository repository) : ILeaveService
             throw new UnauthorizedAccessException();
         }
 
-        var targetYear = year ?? DateTime.UtcNow.Year;
+        var targetYear = year ?? clock.Today.Year;
         repository.EnsureDefaultLeaveBalances(targetEmployeeId, targetYear);
         return BuildBalanceViews(targetEmployeeId, targetYear);
     }

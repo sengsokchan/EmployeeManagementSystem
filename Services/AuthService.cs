@@ -7,10 +7,17 @@ namespace HrManagementSystem.Application.Services;
 public sealed class AuthService(IHrRepository repository, IPasswordHasher passwords, ITokenService tokens) : IAuthService
 {
     private const int MaxFailedAttempts = 5;
+    private static readonly string DummyHash = new HrManagementSystem.Infrastructure.Security.PasswordHasher().Hash("timing-equaliser-not-a-real-password");
 
     public LoginResult Login(LoginRequest request)
     {
-        var email = request.Email.Trim();
+        var email = (request.Email ?? string.Empty).Trim();
+        var password = (request.Password ?? string.Empty).Trim(); // ChangePassword stores the trimmed passphrase
+        if (email.Length == 0 || password.Length == 0)
+        {
+            return new LoginResult(LoginResultStatus.InvalidCredentials, null, "Email and password are required.", null);
+        }
+
         var security = repository.GetLoginSecurity(email);
         var now = DateTime.UtcNow;
 
@@ -21,11 +28,13 @@ public sealed class AuthService(IHrRepository repository, IPasswordHasher passwo
 
         if (security.LockoutEndAt is not null && security.LockoutEndAt > now)
         {
-            return new LoginResult(LoginResultStatus.TemporarilyLocked, null, $"Too many wrong attempts. Try again after {security.LockoutEndAt.Value.ToLocalTime():HH:mm:ss}.", security.LockoutEndAt);
+            return new LoginResult(LoginResultStatus.TemporarilyLocked, null, $"Too many wrong attempts. Try again in {Math.Max(1, (int)Math.Ceiling((security.LockoutEndAt.Value - now).TotalSeconds))} seconds.", security.LockoutEndAt);
         }
 
         var user = repository.Users.FirstOrDefault(u => u.Email.Equals(email, StringComparison.OrdinalIgnoreCase) && u.IsActive);
-        if (user is null || !passwords.Verify(request.Password, user.PasswordHash))
+        // Always run one hash check so unknown emails take as long as wrong passwords (no account probing by timing).
+        var passwordOk = passwords.Verify(password, user?.PasswordHash ?? DummyHash);
+        if (user is null || !passwordOk)
         {
             var failedState = repository.RecordFailedLogin(email, user?.Id);
             if (failedState.RequiresAdminReset)

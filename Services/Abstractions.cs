@@ -61,7 +61,7 @@ public interface IAuthService
 
 public interface IDashboardService
 {
-    DashboardView GetDashboard();
+    DashboardView GetDashboard(UserContext user);
 }
 
 public interface IReferenceDataService
