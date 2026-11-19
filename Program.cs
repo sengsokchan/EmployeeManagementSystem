@@ -70,7 +70,12 @@ app.UseExceptionHandler(errorApp => errorApp.Run(async context =>
 }));
 
 app.UseCors();
-app.MapGet("/healthz", () => Results.Ok(new { status = "ok" }));
+// Cloud Run reserves paths ending in "z" (e.g. /healthz), so expose /health and /api/health
+// (the latter is also reachable through the bopta.dev Firebase rewrite). /healthz kept for local use.
+foreach (var path in new[] { "/health", "/api/health", "/healthz" })
+{
+    app.MapGet(path, () => Results.Ok(new { status = "ok" }));
+}
 app.UseMiddleware<TokenAuthenticationMiddleware>();
 app.MapControllers();
 
