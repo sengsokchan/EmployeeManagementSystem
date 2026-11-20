@@ -22,6 +22,11 @@ public sealed class BusinessClock : IBusinessClock
     public DateTime LocalNow => TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, _zone);
     public DateOnly Today => DateOnly.FromDateTime(LocalNow);
 
+    // Result has Kind=Unspecified, so it is sent as e.g. "2026-11-20T08:31:39" and shown as-is,
+    // the same way check-in/out times (already stored in business-local time) are shown.
+    public DateTime ToLocal(DateTime utc) =>
+        TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), _zone);
+
     private static TimeZoneInfo? TryFind(string id)
     {
         try { return TimeZoneInfo.FindSystemTimeZoneById(id); }

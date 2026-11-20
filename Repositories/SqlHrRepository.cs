@@ -265,7 +265,7 @@ public sealed class SqlHrRepository : IHrRepository, ILeaveDecisionRepository
             reader.GetString(3),
             NullableString(reader, 4),
             NullableString(reader, 5),
-            reader.GetDateTime(6)));
+            _clock.ToLocal(reader.GetDateTime(6))));
 
     public IReadOnlyCollection<string> GetPermissions(string roleName)
     {
@@ -579,7 +579,7 @@ public sealed class SqlHrRepository : IHrRepository, ILeaveDecisionRepository
             reader.GetString(2),
             reader.GetString(3),
             reader.GetString(4),
-            reader.GetDateTime(5)));
+            _clock.ToLocal(reader.GetDateTime(5))));
 
     public SessionCheckResult AuthorizeSession(int userId, string securityStamp, int idleMinutes)
     {
@@ -1146,7 +1146,8 @@ public sealed class SqlHrRepository : IHrRepository, ILeaveDecisionRepository
         command.ExecuteNonQuery();
     }
 
-    private static LeaveRequest MapLeave(SqlDataReader reader) =>
+    // CreatedAt/UpdatedAt are stored in UTC; convert to business time for display.
+    private LeaveRequest MapLeave(SqlDataReader reader) =>
         new(
             reader.GetInt32(0),
             reader.GetInt32(1),
@@ -1159,8 +1160,8 @@ public sealed class SqlHrRepository : IHrRepository, ILeaveDecisionRepository
             ParseEnum<LeaveStatus>(reader.GetString(8)),
             NullableStringOrNull(reader, 9),
             NullableStringOrNull(reader, 10),
-            reader.GetDateTime(11),
-            NullableDateTime(reader, 12));
+            _clock.ToLocal(reader.GetDateTime(11)),
+            NullableDateTime(reader, 12) is { } updatedAt ? _clock.ToLocal(updatedAt) : null);
 
     private static SqlParameter[] EmployeeParameters(EmployeeWriteRequest request, string employeeCode)
     {
