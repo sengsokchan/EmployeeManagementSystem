@@ -6,7 +6,7 @@
 |---|---|---|
 | 1.0 | Original HR system (recovered from Cloud Run source): employees, attendance, leave, payroll, roles | Live |
 | 1.1 | Security and correctness fixes: time zone, cache expiry, leave approval rules, data exposure, CORS, error handling | Live (Cloud Run revision hr-api-00004) |
-| 1.2 | Show activity / leave / reset times in Phnom Penh time | Done, not deployed |
+| 1.2 | Show activity / leave / reset times in Phnom Penh time | Live (Cloud Run revision hr-api-00005, 20 Nov 2026) |
 | **2.0** | **Backend platform** (this branch) - see below | Done, local; ready for staging |
 | 2.1 (proposed) | Front end: refresh-token handling, "My devices" page, notification bell | Planned |
 | 2.2 (proposed) | Staging environment on Cloud Run for all services + CI pipeline running unit and smoke tests | Planned |
