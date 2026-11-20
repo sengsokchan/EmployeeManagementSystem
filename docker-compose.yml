@@ -1,0 +1,117 @@
+# HR Platform - local environment (all services + infrastructure).
+# First run:  pwsh scripts/setup-local.ps1   (creates .env and the JWT signing key, then starts everything)
+# Public entry point: http://localhost:5080 (API gateway).  RabbitMQ UI: http://localhost:15672  Mail inbox: http://localhost:8025
+name: hrplatform
+
+x-auth: &auth
+  Auth__Authority: http://hr-api:5088
+  Auth__RequireHttpsMetadata: "false"        # internal network only; use HTTPS + true in production
+  Auth__Issuer: hr-platform
+  Auth__Audience: hr-platform
+
+services:
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: hrp-sql
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: ${SA_PASSWORD:?run scripts/setup-local.ps1 first}
+    ports: ["14333:1433"]
+    volumes: [hr-local-sqldata:/var/opt/mssql]
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$${MSSQL_SA_PASSWORD}\" -C -Q \"SELECT 1\" -b -o /dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  rabbitmq:
+    image: rabbitmq:4.0.9-management-alpine
+    container_name: hrp-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-hr}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?run scripts/setup-local.ps1 first}
+    ports: ["15672:15672"]                      # management UI only; AMQP stays on the internal network
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+
+  mailpit:
+    image: axllent/mailpit:v1.28.4
+    container_name: hrp-mailpit
+    ports: ["8025:8025"]                        # web inbox for the emails the Notification service sends
+
+  hr-api:
+    build: ./src/HrApi
+    container_name: hrp-hr-api
+    environment:
+      ConnectionStrings__DefaultConnection: Server=sqlserver;Database=HrLocal;User Id=sa;Password=${SA_PASSWORD};Encrypt=False;TrustServerCertificate=True
+      Auth__RsaPrivateKeyPath: /run/secrets/jwt_private_key
+      Auth__Issuer: hr-platform
+      Auth__Audience: hr-platform
+      Cors__AllowedOrigins: http://localhost:4200,http://localhost:5080
+      Database__ApplyMigrations: "true"
+      Messaging__Enabled: "true"
+      Messaging__Host: rabbitmq
+      Messaging__User: ${RABBITMQ_USER:-hr}
+      Messaging__Password: ${RABBITMQ_PASSWORD}
+      Payroll__ServiceUrl: http://payroll-service:5090
+      Swagger__Enabled: "true"
+      ForwardedHeaders__Enabled: "true"
+      Bootstrap__ApiClients__0__ClientId: notification-service
+      Bootstrap__ApiClients__0__Name: Notification service
+      Bootstrap__ApiClients__0__Scopes: hr.employees.read
+      Bootstrap__ApiClients__0__Secret: ${NOTIFICATION_CLIENT_SECRET}
+      Bootstrap__ApiClients__1__ClientId: partner-demo
+      Bootstrap__ApiClients__1__Name: Demo partner system
+      Bootstrap__ApiClients__1__Scopes: hr.employees.read hr.payroll.read hr.soap
+      Bootstrap__ApiClients__1__Secret: ${PARTNER_DEMO_SECRET}
+    secrets: [jwt_private_key]
+    depends_on:
+      sqlserver: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+    restart: unless-stopped
+
+  payroll-service:
+    build: ./src/PayrollService
+    container_name: hrp-payroll
+    environment:
+      <<: *auth
+    restart: unless-stopped
+
+  notification-service:
+    build: ./src/NotificationService
+    container_name: hrp-notifications
+    environment:
+      <<: *auth
+      ConnectionStrings__Notifications: Server=sqlserver;Database=HrNotifications;User Id=sa;Password=${SA_PASSWORD};Encrypt=False;TrustServerCertificate=True
+      HrApi__BaseUrl: http://hr-api:5088
+      HrApi__ClientId: notification-service
+      HrApi__ClientSecret: ${NOTIFICATION_CLIENT_SECRET}
+      Messaging__Host: rabbitmq
+      Messaging__User: ${RABBITMQ_USER:-hr}
+      Messaging__Password: ${RABBITMQ_PASSWORD}
+      Smtp__Host: mailpit
+      Smtp__Port: "1025"
+    depends_on:
+      sqlserver: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+      hr-api: { condition: service_started }
+    restart: unless-stopped
+
+  gateway:
+    build: ./src/Gateway
+    container_name: hrp-gateway
+    ports: ["5080:5080"]
+    depends_on: [hr-api, payroll-service, notification-service]
+    restart: unless-stopped
+
+volumes:
+  hr-local-sqldata:
+    external: true          # keeps the existing local database (created by the earlier start-local.ps1)
+
+secrets:
+  jwt_private_key:
+    file: ./.local/jwt-private.pem

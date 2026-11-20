@@ -3,3 +3,7 @@ obj/
 .vs/
 *.user
 appsettings.Development.json
+
+# local secrets and keys (scripts/setup-local.ps1)
+.env
+.local/

@@ -67,7 +67,15 @@ if (config["Payroll:ServiceUrl"] is { Length: > 0 } payrollUrl)
 {
     builder.Services.AddHttpClient<IPayrollCalculator, RemotePayrollCalculator>(client =>
             client.BaseAddress = new Uri(payrollUrl.TrimEnd('/') + "/"))
-        .AddStandardResilienceHandler();   // retries with backoff, per-attempt timeout, circuit breaker
+        .AddStandardResilienceHandler(options =>
+        {
+            // Someone is waiting on screen: give up within ~10 s instead of the 30 s default.
+            options.AttemptTimeout.Timeout = TimeSpan.FromSeconds(4);
+            options.Retry.MaxRetryAttempts = 2;
+            options.Retry.Delay = TimeSpan.FromMilliseconds(500);
+            options.TotalRequestTimeout.Timeout = TimeSpan.FromSeconds(10);
+            options.CircuitBreaker.SamplingDuration = TimeSpan.FromSeconds(20);   // must be >= 2x attempt timeout
+        });   // retries with backoff, per-attempt timeout, circuit breaker
 }
 else
 {

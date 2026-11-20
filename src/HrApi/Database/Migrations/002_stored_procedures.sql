@@ -59,6 +59,7 @@ BEGIN
     SET XACT_ABORT ON;
     DECLARE @Current NVARCHAR(40), @Message NVARCHAR(400);
 
+    BEGIN TRY
     BEGIN TRANSACTION;
 
     SELECT @Current = Status FROM dbo.LeaveRequests WITH (UPDLOCK, ROWLOCK) WHERE Id = @LeaveId;
@@ -87,6 +88,12 @@ BEGIN
     WHERE Id = @LeaveId;
 
     COMMIT TRANSACTION;
+    END TRY
+    BEGIN CATCH
+        -- Always leave the caller without an open (doomed) transaction, then re-raise the original error.
+        IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+        THROW;
+    END CATCH
 END
 GO
 
@@ -196,6 +203,7 @@ BEGIN
     DECLARE @Id BIGINT, @UserId INT, @FamilyId UNIQUEIDENTIFIER, @ExpiresAt DATETIME2,
             @RevokedAt DATETIME2, @RevokedReason NVARCHAR(40), @NewId BIGINT;
 
+    BEGIN TRY
     BEGIN TRANSACTION;
 
     SELECT @Id = Id, @UserId = UserId, @FamilyId = FamilyId, @ExpiresAt = ExpiresAt,
@@ -244,5 +252,10 @@ BEGIN
 
     COMMIT TRANSACTION;
     SELECT N'ok' AS Result, @UserId AS UserId, @FamilyId AS FamilyId;
+    END TRY
+    BEGIN CATCH
+        IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+        THROW;
+    END CATCH
 END
 GO
