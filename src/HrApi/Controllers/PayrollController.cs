@@ -24,14 +24,14 @@ public sealed class PayrollController(IPayrollService service) : ControllerBase
     }
 
     [HttpPost("generate")]
-    public IActionResult GeneratePayroll(PayrollGenerateRequest request)
+    public async Task<IActionResult> GeneratePayroll(PayrollGenerateRequest request, CancellationToken cancellationToken)
     {
         var user = ControllerResult.RequireUser(this);
         if (user is null) return ControllerResult.UnauthorizedResult(this);
 
         try
         {
-            return Ok(service.GeneratePayroll(request, user));
+            return Ok(await service.GeneratePayrollAsync(request, user, cancellationToken));
         }
         catch (Exception exception)
         {

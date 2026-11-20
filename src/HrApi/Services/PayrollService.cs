@@ -2,12 +2,12 @@ using HrManagementSystem.Domain;
 
 namespace HrManagementSystem.Application.Services;
 
-public sealed class PayrollService(IHrRepository repository) : IPayrollService
+public sealed class PayrollService(
+    IHrRepository repository,
+    IPlatformRepository platform,
+    IPayrollCalculator calculator,
+    IEventPublisher events) : IPayrollService
 {
-    private const decimal OvertimeMultiplier = 1.5m;
-    private const decimal StandardMonthlyHours = 176m; // 22 days * 8 hours
-    private const decimal AllowanceRate = 0.10m;
-    private const decimal TaxRate = 0.05m;
 
     public PagedResult<PayrollView> GetPayroll(UserContext user, ListQuery query)
     {
@@ -35,7 +35,8 @@ public sealed class PayrollService(IHrRepository repository) : IPayrollService
         });
     }
 
-    public PayrollGenerateResult GeneratePayroll(PayrollGenerateRequest request, UserContext user)
+    public async Task<PayrollGenerateResult> GeneratePayrollAsync(
+        PayrollGenerateRequest request, UserContext user, CancellationToken cancellationToken = default)
     {
         if (!AuthorizationRules.Can(user, "payroll.write") && !AuthorizationRules.Can(user, "employees.write"))
         {
@@ -47,56 +48,36 @@ public sealed class PayrollService(IHrRepository repository) : IPayrollService
             throw new ArgumentException("Period end must be on or after period start.");
         }
 
+        // Inputs come from the dbo.usp_GetPayrollInputs stored procedure (overtime, absences, unpaid leave);
+        // older databases without it fall back to overtime only, as before.
+        var inputs = platform.StoredProceduresAvailable
+            ? platform.GetPayrollInputs(request.PeriodStart, request.PeriodEnd)
+            : LegacyInputs(request);
+
+        var pending = inputs.Where(i => !i.AlreadyGenerated).ToList();
+        var skipped = inputs.Count - pending.Count;
         var created = new List<PayrollView>();
-        var skipped = 0;
+        var policy = "-";
 
-        var activeEmployees = repository.Employees
-            .Where(e => e.Status == EmployeeStatus.Active)
-            .OrderBy(e => e.Id)
-            .ToList();
-
-        foreach (var employee in activeEmployees)
+        if (pending.Count > 0)
         {
-            var exists = repository.PayrollRuns.Any(p =>
-                p.EmployeeId == employee.Id &&
-                p.PeriodStart == request.PeriodStart &&
-                p.PeriodEnd == request.PeriodEnd);
+            var calculation = await calculator.CalculateAsync(
+                new PayrollCalculationRequest(
+                    request.PeriodStart,
+                    request.PeriodEnd,
+                    pending.Select(i => new PayrollCalculationLine(i.EmployeeId, i.BasicSalary, i.OvertimeMinutes, i.AbsentDays, i.UnpaidLeaveDays)).ToList()),
+                cancellationToken);
+            policy = calculation.PolicyVersion;
 
-            if (exists)
+            foreach (var line in calculation.Results)
             {
-                skipped++;
-                continue;
+                if (pending.All(i => i.EmployeeId != line.EmployeeId)) continue;   // never trust a downstream to add people
+                var run = repository.CreatePayrollRun(new PayrollRun(
+                    0, line.EmployeeId, request.PeriodStart, request.PeriodEnd,
+                    line.BasicSalary, line.Allowance, line.Bonus, line.Tax, line.Deduction, line.OvertimePay,
+                    PayrollStatus.Draft));
+                created.Add(run.ToPayrollView(repository));
             }
-
-            var overtimeMinutes = repository.Attendance
-                .Where(a => a.EmployeeId == employee.Id &&
-                            a.WorkDate >= request.PeriodStart &&
-                            a.WorkDate <= request.PeriodEnd)
-                .Sum(a => a.OvertimeMinutes);
-
-            var basic = employee.BasicSalary > 0 ? employee.BasicSalary : 500m;
-            var hourly = basic / StandardMonthlyHours;
-            var overtimePay = Math.Round(hourly * OvertimeMultiplier * (overtimeMinutes / 60m), 2);
-            var allowance = Math.Round(basic * AllowanceRate, 2);
-            var bonus = 0m;
-            var taxable = basic + allowance + overtimePay + bonus;
-            var tax = Math.Round(taxable * TaxRate, 2);
-            var deduction = 0m;
-
-            var run = repository.CreatePayrollRun(new PayrollRun(
-                0,
-                employee.Id,
-                request.PeriodStart,
-                request.PeriodEnd,
-                basic,
-                allowance,
-                bonus,
-                tax,
-                deduction,
-                overtimePay,
-                PayrollStatus.Draft));
-
-            created.Add(run.ToPayrollView(repository));
         }
 
         repository.AddAudit(
@@ -104,10 +85,22 @@ public sealed class PayrollService(IHrRepository repository) : IPayrollService
             "Generated payroll",
             "Payroll",
             $"{request.PeriodStart:yyyy-MM-dd}_{request.PeriodEnd:yyyy-MM-dd}",
-            $"Created {created.Count}, skipped {skipped}");
+            $"Created {created.Count}, skipped {skipped} (calculator: {calculator.Mode}, policy {policy})");
 
         return new PayrollGenerateResult(created.Count, skipped, created);
     }
+
+    private List<PayrollInput> LegacyInputs(PayrollGenerateRequest request) => repository.Employees
+        .Where(e => e.Status == EmployeeStatus.Active)
+        .OrderBy(e => e.Id)
+        .Select(e => new PayrollInput(
+            e.Id, e.EmployeeCode, e.FullName, e.BasicSalary,
+            repository.Attendance
+                .Where(a => a.EmployeeId == e.Id && a.WorkDate >= request.PeriodStart && a.WorkDate <= request.PeriodEnd)
+                .Sum(a => a.OvertimeMinutes),
+            0, 0m,
+            repository.PayrollRuns.Any(p => p.EmployeeId == e.Id && p.PeriodStart == request.PeriodStart && p.PeriodEnd == request.PeriodEnd)))
+        .ToList();
 
     public PayrollView? UpdatePayrollStatus(int id, PayrollStatusUpdateRequest request, UserContext user)
     {
@@ -141,6 +134,18 @@ public sealed class PayrollService(IHrRepository repository) : IPayrollService
         if (updated is null) return null;
 
         repository.AddAudit(user.UserId, next.ToString(), "Payroll", id.ToString(), $"{updated.EmployeeId} {updated.PeriodStart:yyyy-MM}");
+        if (next == PayrollStatus.Paid)
+        {
+            events.Publish(Infrastructure.Messaging.HrEvents.PayrollPaid, new
+            {
+                payrollId = updated.Id,
+                employeeId = updated.EmployeeId,
+                periodStart = updated.PeriodStart,
+                periodEnd = updated.PeriodEnd,
+                netSalary = updated.NetSalary,
+                currency = "USD",
+            });
+        }
         return updated.ToPayrollView(repository);
     }
 }

@@ -24,6 +24,7 @@ public sealed class SqlHrRepository : IHrRepository, ILeaveDecisionRepository
     private readonly bool _usesLegacyPayrollColumns;
     private readonly bool _usesLegacyAuditColumns;
     private readonly bool _usesLegacyLeaveBalances;
+    private bool? _hasDecideLeaveProcedure;
 
     private List<Branch>? _branches;
     private List<Department>? _departments;
@@ -709,8 +710,37 @@ public sealed class SqlHrRepository : IHrRepository, ILeaveDecisionRepository
         return LeaveRequests.First(l => l.Id == id);
     }
 
-    public LeaveRequest? UpdateLeaveDecision(int id, LeaveStatus status, string? comment, string actorRole)
+    public LeaveRequest? UpdateLeaveDecision(int id, LeaveStatus expected, LeaveStatus status, string? comment, string actorRole)
     {
+        _hasDecideLeaveProcedure ??= Scalar<int>("SELECT CASE WHEN OBJECT_ID(N'dbo.usp_DecideLeave', N'P') IS NULL THEN 0 ELSE 1 END") == 1;
+        if (!_usesLegacyLeaveTable && _hasDecideLeaveProcedure == true)
+        {
+            try
+            {
+                using var connection = new SqlConnection(_connectionString);
+                connection.Open();
+                using var command = new SqlCommand("dbo.usp_DecideLeave", connection) { CommandType = System.Data.CommandType.StoredProcedure };
+                command.Parameters.AddWithValue("@LeaveId", id);
+                command.Parameters.AddWithValue("@ExpectedStatus", expected.ToString());
+                command.Parameters.AddWithValue("@NewStatus", status.ToString());
+                command.Parameters.AddWithValue("@Comment", DbValue(comment));
+                command.Parameters.AddWithValue("@CommentBy", actorRole == "Manager" ? "Manager" : "Hr");
+                command.ExecuteNonQuery();
+            }
+            catch (SqlException exception) when (exception.Number == 50001)
+            {
+                throw new KeyNotFoundException(exception.Message);
+            }
+            catch (SqlException exception) when (exception.Number is 50002 or 50003)
+            {
+                InvalidateCachedLists();
+                throw new InvalidOperationException(exception.Message);
+            }
+
+            InvalidateCachedLists();
+            return LeaveRequests.FirstOrDefault(l => l.Id == id);
+        }
+
         if (_usesLegacyLeaveTable)
         {
             Execute(

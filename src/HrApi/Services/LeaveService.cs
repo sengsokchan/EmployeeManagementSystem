@@ -2,7 +2,7 @@ using HrManagementSystem.Domain;
 
 namespace HrManagementSystem.Application.Services;
 
-public sealed class LeaveService(IHrRepository repository, IBusinessClock clock) : ILeaveService
+public sealed class LeaveService(IHrRepository repository, IBusinessClock clock, IEventPublisher events) : ILeaveService
 {
     public PagedResult<LeaveView> GetLeaveRequests(UserContext user, ListQuery query)
     {
@@ -46,6 +46,20 @@ public sealed class LeaveService(IHrRepository repository, IBusinessClock clock)
 
         var leave = repository.CreateLeaveRequest(employeeId.Value, request);
         repository.AddAudit(user.UserId, "Created", "LeaveRequest", leave.Id.ToString(), $"{leave.LeaveType} ({days} day(s))");
+
+        var requester = repository.Employees.FirstOrDefault(e => e.Id == leave.EmployeeId);
+        events.Publish(Infrastructure.Messaging.HrEvents.LeaveRequested, new
+        {
+            leaveId = leave.Id,
+            employeeId = leave.EmployeeId,
+            employeeName = requester?.FullName,
+            leaveType = leave.LeaveType,
+            startDate = leave.StartDate,
+            endDate = leave.EndDate,
+            days,
+            reason = leave.Reason,
+            approverEmployeeIds = requester?.ManagerId is { } managerId ? new[] { managerId } : HrAdminEmployeeIds(),
+        });
         return leave.ToLeaveView(repository);
     }
 
@@ -98,10 +112,34 @@ public sealed class LeaveService(IHrRepository repository, IBusinessClock clock)
             EnsureBalanceAvailable(leave.EmployeeId, leave.LeaveType, leave.StartDate.Year, days, excludeRequestId: leave.Id);
         }
 
-        var updated = (repository as ILeaveDecisionRepository)?.UpdateLeaveDecision(id, decision, request.Comment, user.Role);
+        var updated = (repository as ILeaveDecisionRepository)?.UpdateLeaveDecision(id, leave.Status, decision, request.Comment, user.Role);
         if (updated is null) throw new InvalidOperationException("Leave decision storage is not available.");
         repository.AddAudit(user.UserId, decision.ToString(), "LeaveRequest", id.ToString(), request.Comment ?? string.Empty);
+
+        events.Publish(Infrastructure.Messaging.HrEvents.LeaveDecided, new
+        {
+            leaveId = updated.Id,
+            employeeId = updated.EmployeeId,
+            employeeName = repository.Employees.FirstOrDefault(e => e.Id == updated.EmployeeId)?.FullName,
+            leaveType = updated.LeaveType,
+            startDate = updated.StartDate,
+            endDate = updated.EndDate,
+            status = updated.Status.ToString(),
+            comment = request.Comment,
+            decidedByRole = user.Role,
+            approverEmployeeIds = updated.Status == LeaveStatus.ManagerApproved ? HrAdminEmployeeIds() : Array.Empty<int>(),
+        });
         return updated.ToLeaveView(repository);
+    }
+
+    private int[] HrAdminEmployeeIds()
+    {
+        var hrRoleIds = repository.Roles.Where(r => r.Name.Equals("HR Admin", StringComparison.OrdinalIgnoreCase)).Select(r => r.Id).ToHashSet();
+        return repository.Users
+            .Where(u => u.IsActive && u.EmployeeId is not null && hrRoleIds.Contains(u.RoleId))
+            .Select(u => u.EmployeeId!.Value)
+            .Distinct()
+            .ToArray();
     }
 
     public IReadOnlyList<LeaveBalanceView> GetLeaveBalances(UserContext user, int? employeeId, int? year)
@@ -238,5 +276,6 @@ public sealed class LeaveService(IHrRepository repository, IBusinessClock clock)
 
 public interface ILeaveDecisionRepository
 {
-    LeaveRequest? UpdateLeaveDecision(int id, LeaveStatus status, string? comment, string actorRole);
+    /// <summary>Applies a decision only if the request is still in <paramref name="expected"/> (dbo.usp_DecideLeave).</summary>
+    LeaveRequest? UpdateLeaveDecision(int id, LeaveStatus expected, LeaveStatus status, string? comment, string actorRole);
 }

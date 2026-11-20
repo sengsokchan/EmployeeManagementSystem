@@ -2,7 +2,7 @@ using HrManagementSystem.Infrastructure.Security;
 
 namespace HrManagementSystem.Application.Services;
 
-public sealed class EmployeeService(IHrRepository repository, IPasswordHasher passwords) : IEmployeeService
+public sealed class EmployeeService(IHrRepository repository, IPasswordHasher passwords, IPlatformRepository platform, IEventPublisher events) : IEmployeeService
 {
     public PagedResult<EmployeeView> GetEmployees(UserContext user, ListQuery query)
     {
@@ -70,6 +70,8 @@ public sealed class EmployeeService(IHrRepository repository, IPasswordHasher pa
             employee.Id.ToString(),
             $"{employee.FullName} (login account created; temporary password issued)");
 
+        // The event carries no password: the temporary password is only shown once to the HR admin.
+        events.Publish(Infrastructure.Messaging.HrEvents.EmployeeCreated, new { employeeId = employee.Id, fullName = employee.FullName, loginEmail = email });
         return new EmployeeCreateResult(employee.ToEmployeeView(repository), email, temporaryPassword);
     }
 
@@ -102,6 +104,8 @@ public sealed class EmployeeService(IHrRepository repository, IPasswordHasher pa
         var temporaryPassword = PassphraseGenerator.Generate();
         repository.UpdateUserPassword(account.Id, passwords.Hash(temporaryPassword), mustChangePassword: true);
         repository.ClearLoginSecurity(account.Email);
+        if (platform.StoredProceduresAvailable) platform.RevokeAllSessions(account.Id, "password-reset");
+        events.Publish(Infrastructure.Messaging.HrEvents.PasswordReset, new { employeeId = employee.Id, fullName = employee.FullName });
         repository.AddAudit(
             user.UserId,
             "Reset password",

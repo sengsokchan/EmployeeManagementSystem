@@ -20,6 +20,8 @@ internal static class ControllerResult
         exception switch
         {
             UnauthorizedAccessException => Forbidden(controller),
+            DownstreamUnavailableException unavailable => controller.StatusCode(
+                StatusCodes.Status503ServiceUnavailable, new { message = unavailable.Message }),
             KeyNotFoundException notFound => NotFoundResult(controller, notFound.Message),
             InvalidOperationException invalid => controller.BadRequest(new { message = invalid.Message }),
             ArgumentException argument => controller.BadRequest(new { message = argument.Message }),

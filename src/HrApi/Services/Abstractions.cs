@@ -53,7 +53,11 @@ public interface IHrRepository
 
 public interface IAuthService
 {
-    LoginResult Login(LoginRequest request);
+    LoginResult Login(LoginRequest request, ClientInfo client);
+    RefreshResult Refresh(string refreshToken, ClientInfo client);
+    void Logout(string? refreshToken, UserContext? user);
+    IReadOnlyList<SessionView> GetSessions(UserContext user, string? currentRefreshToken);
+    bool RevokeSession(UserContext user, long sessionId);
     CurrentUserView? GetCurrentUser(UserContext user);
     string ChangePassword(UserContext user, ChangePasswordRequest request);
     PasswordResetAcknowledgement ForgotPassword(ForgotPasswordRequest request);
@@ -106,6 +110,6 @@ public interface IRoleService
 public interface IPayrollService
 {
     PagedResult<PayrollView> GetPayroll(UserContext user, ListQuery query);
-    PayrollGenerateResult GeneratePayroll(PayrollGenerateRequest request, UserContext user);
+    Task<PayrollGenerateResult> GeneratePayrollAsync(PayrollGenerateRequest request, UserContext user, CancellationToken cancellationToken = default);
     PayrollView? UpdatePayrollStatus(int id, PayrollStatusUpdateRequest request, UserContext user);
 }
