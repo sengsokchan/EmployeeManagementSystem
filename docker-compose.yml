@@ -105,10 +105,14 @@ services:
     build: ./src/Gateway
     container_name: hrp-gateway
     ports: ["5080:5080"]
+    environment:
+      Security__BlockFile: /data/blocks.json
+    volumes: [gateway-data:/data]
     depends_on: [hr-api, payroll-service, notification-service]
     restart: unless-stopped
 
 volumes:
+  gateway-data:
   hr-local-sqldata:
     external: true          # keeps the existing local database (created by the earlier start-local.ps1)
 

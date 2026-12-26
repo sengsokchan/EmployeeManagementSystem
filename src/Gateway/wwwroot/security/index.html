@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>API security - HR Platform</title>
+<link rel="stylesheet" href="/security/page.css">
+</head>
+<body>
+<main id="signin" class="signin" hidden>
+  <form id="signin-form" class="card">
+    <h1>API security</h1>
+    <p class="muted">Sign in with an HR Admin account.</p>
+    <label>Email <input id="email" type="email" autocomplete="username" required></label>
+    <label>Password <input id="password" type="password" autocomplete="current-password" required></label>
+    <button class="primary">Sign in</button>
+    <p id="signin-error" class="error" role="alert"></p>
+  </form>
+</main>
+
+<div id="app" hidden>
+  <header>
+    <h1>API security</h1>
+    <span id="updated" class="muted"></span>
+    <span class="grow"></span>
+    <button id="signout">Sign out</button>
+  </header>
+  <main>
+    <div id="notice" class="notice" role="status" hidden></div>
+    <section class="filters">
+      <div class="segmented" role="group" aria-label="Time range">
+        <button data-minutes="15">15 minutes</button><button data-minutes="60">1 hour</button><button data-minutes="1440">24 hours</button>
+      </div>
+      <button id="pause">Pause</button>
+      <span id="chips"></span>
+      <span class="grow"></span>
+      <span id="phone" class="muted flat"></span><button id="phone-test">Send test message</button>
+      <label class="switch"><input id="autoblock" type="checkbox"> <span id="autoblock-text">Block attackers automatically</span></label>
+    </section>
+
+    <section class="card" id="alerts-card"><h2>Alerts</h2><div id="alerts"></div></section>
+    <section class="tiles" id="tiles"></section>
+
+    <section class="card">
+      <div class="head"><h2>Requests over time</h2><div class="legend" id="legend"></div></div>
+      <div id="chart"></div>
+      <details><summary>Show as a table</summary><div class="scroll" id="chart-table"></div></details>
+    </section>
+
+    <div class="columns">
+      <section class="card"><h2>Countries</h2><p class="muted" id="country-note">Click a country to see only its addresses.</p><div class="scroll" id="countries"></div></section>
+      <section class="card"><h2>Most used API paths</h2><div class="scroll" id="paths"></div></section>
+    </div>
+    <section class="card"><h2>IP addresses</h2><p class="muted">Click an address to see its requests.</p><div class="scroll" id="addresses"></div></section>
+    <section class="card">
+      <h2>Blocked addresses</h2>
+      <form id="block-form" class="inline">
+        <input id="block-ip" placeholder="IP address" aria-label="IP address to block" required>
+        <button>Block this address</button>
+      </form>
+      <div class="scroll" id="blocks"></div>
+    </section>
+    <section class="card"><h2>Latest requests</h2><div class="scroll" id="recent"></div></section>
+  </main>
+</div>
+
+<dialog id="block-dialog">
+  <form method="dialog">
+    <h2>Block <span id="dialog-ip"></span>?</h2>
+    <p class="muted">Every API request from this address will be refused. Many people can share one address, for example an office or a mobile network.</p>
+    <label>For how long
+      <select id="dialog-minutes"><option value="15">15 minutes</option><option value="60" selected>1 hour</option><option value="1440">24 hours</option><option value="10080">7 days</option><option value="0">Until I remove it</option></select>
+    </label>
+    <label>Reason <input id="dialog-reason" maxlength="200" placeholder="For example: password guessing"></label>
+    <div class="actions"><button value="cancel" formnovalidate>Cancel</button><button value="block" class="danger">Block</button></div>
+  </form>
+</dialog>
+<div id="tip" class="tip" hidden></div>
+<script src="/security/page.js"></script>
+</body>
+</html>
