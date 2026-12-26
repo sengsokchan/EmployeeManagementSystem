@@ -2,19 +2,11 @@
 
 Web app I built to manage day-to-day HR work: employees, attendance, leave, payroll, and reports.
 
-**Demo:** https://bopta.dev
+**Demo:** https://bopta.dev (accounts on request)
 
-**Username**
-
-- admin@hr.local
-- manager@hr.local
-- employee@hr.local
-
-**Password**
-
-- Admin@123 => River-Coffee-Moon-Train-84
-- Manager@123
-- Employee@123
+> **Newest backend:** the branch [`feature/backend-platform`](https://github.com/sengsokchan/EmployeeManagementSystem/tree/feature/backend-platform)
+> has the current version: .NET 8 microservices, API gateway, REST and SOAP APIs, OAuth2, RabbitMQ, SQL Server stored procedures,
+> monitoring, and the AWS deployment that runs the demo. This `main` branch has the first version (one API) with the web and mobile apps.
 
 ## Stack
 
@@ -22,7 +14,7 @@ Web app I built to manage day-to-day HR work: employees, attendance, leave, payr
 - **Mobile:** Flutter (`Frontend/Flutter`)
 - **Backend:** ASP.NET Core 8 Web API, JWT auth
 - **Database:** SQL Server
-- **Hosting:** Firebase Hosting (UI) → Cloud Run (API)
+- **Hosting:** first version on Firebase Hosting (UI) → Cloud Run (API); the demo now runs on AWS
 
 ## What it does
 
