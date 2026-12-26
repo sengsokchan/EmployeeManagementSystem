@@ -1,0 +1,4 @@
+.env
+secrets.env
+jwt-private.pem
+geo/

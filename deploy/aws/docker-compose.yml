@@ -1,0 +1,157 @@
+# HR Platform on one AWS EC2 server. Only Caddy (80/443) is published; everything else stays on the Docker network.
+# Normally started by server-setup.sh, which creates .env and jwt-private.pem on the server.
+name: hrplatform-aws
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+x-auth: &auth
+  Auth__Authority: http://hr-api:5088
+  Auth__RequireHttpsMetadata: "false"        # internal Docker network only; visitors use HTTPS through Caddy
+  Auth__Issuer: hr-platform
+  Auth__Audience: hr-platform
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    environment:
+      SITE_ADDRESSES: ${SITE_ADDRESSES:?set SITE_ADDRESSES}
+    ports: ["${HTTP_PORT:-80}:80", "${HTTPS_PORT:-443}:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ../../../frontend-built:/srv/www:ro
+      - caddy-data:/data
+    depends_on: [gateway]
+    restart: unless-stopped
+    logging: *logging
+
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Express                      # free edition that may be used in production
+      MSSQL_SA_PASSWORD: ${SA_PASSWORD:?set SA_PASSWORD}
+      MSSQL_MEMORY_LIMIT_MB: "1536"
+    volumes: [sqldata:/var/opt/mssql]
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$${MSSQL_SA_PASSWORD}\" -C -Q \"SELECT 1\" -b -o /dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+    restart: unless-stopped
+    logging: *logging
+
+  # Creates and fills the HrLocal database only when it does not exist yet.
+  db-init:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      SA_PASSWORD: ${SA_PASSWORD}
+    entrypoint: ["/bin/bash", "/init/db-init.sh"]
+    volumes:
+      - ./db-init.sh:/init/db-init.sh:ro
+      - ./demo-staff2.sql:/init/demo-staff2.sql:ro
+      - ../../src/HrApi/StoredProcedures/schema.sql:/init/schema.sql:ro
+      - ../../src/HrApi/StoredProcedures/seed.sql:/init/seed.sql:ro
+      - ../../../local/sample-data/sample-data.sql:/init/sample-data.sql:ro
+    depends_on:
+      sqlserver: { condition: service_healthy }
+    logging: *logging
+
+  rabbitmq:
+    image: rabbitmq:4.0.9-management-alpine
+    hostname: rabbitmq                        # fixed name, so queues survive re-creating the container
+    environment:
+      RABBITMQ_DEFAULT_USER: hr
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD}
+    volumes: [rabbitdata:/var/lib/rabbitmq]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 20
+    restart: unless-stopped
+    logging: *logging
+
+  hr-api:
+    build: ../../src/HrApi
+    environment:
+      ConnectionStrings__DefaultConnection: Server=sqlserver;Database=HrLocal;User Id=sa;Password=${SA_PASSWORD};Encrypt=False;TrustServerCertificate=True
+      Auth__RsaPrivateKeyPath: /run/secrets/jwt_private_key
+      Auth__Issuer: hr-platform
+      Auth__Audience: hr-platform
+      Cors__AllowedOrigins: ${SITE_ORIGINS:?set SITE_ORIGINS}
+      Database__ApplyMigrations: "true"
+      Messaging__Enabled: "true"
+      Messaging__Host: rabbitmq
+      Messaging__User: hr
+      Messaging__Password: ${RABBITMQ_PASSWORD}
+      Payroll__ServiceUrl: http://payroll-service:5090
+      Swagger__Enabled: "true"
+      ForwardedHeaders__Enabled: "true"
+      Bootstrap__ApiClients__0__ClientId: notification-service
+      Bootstrap__ApiClients__0__Name: Notification service
+      Bootstrap__ApiClients__0__Scopes: hr.employees.read
+      Bootstrap__ApiClients__0__Secret: ${NOTIFICATION_CLIENT_SECRET:?set NOTIFICATION_CLIENT_SECRET}
+      Bootstrap__ApiClients__1__ClientId: partner-demo
+      Bootstrap__ApiClients__1__Name: Demo partner system
+      Bootstrap__ApiClients__1__Scopes: hr.employees.read hr.payroll.read hr.soap
+      Bootstrap__ApiClients__1__Secret: ${PARTNER_DEMO_SECRET:?set PARTNER_DEMO_SECRET}
+    secrets: [jwt_private_key]
+    depends_on:
+      db-init: { condition: service_completed_successfully }
+      rabbitmq: { condition: service_healthy }
+    restart: unless-stopped
+    logging: *logging
+
+  payroll-service:
+    build: ../../src/PayrollService
+    environment:
+      <<: *auth
+    restart: unless-stopped
+    logging: *logging
+
+  notification-service:                       # no SMTP host set: notifications are stored, emails are skipped
+    build: ../../src/NotificationService
+    environment:
+      <<: *auth
+      ConnectionStrings__Notifications: Server=sqlserver;Database=HrNotifications;User Id=sa;Password=${SA_PASSWORD};Encrypt=False;TrustServerCertificate=True
+      HrApi__BaseUrl: http://hr-api:5088
+      HrApi__ClientId: notification-service
+      HrApi__ClientSecret: ${NOTIFICATION_CLIENT_SECRET}
+      Messaging__Host: rabbitmq
+      Messaging__User: hr
+      Messaging__Password: ${RABBITMQ_PASSWORD}
+    depends_on:
+      sqlserver: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+      hr-api: { condition: service_started }
+    restart: unless-stopped
+    logging: *logging
+
+  gateway:
+    build: ../../src/Gateway
+    environment:
+      # Caddy is in front: use the visitor's real address for the per-IP sign-in limit and device list.
+      ASPNETCORE_FORWARDEDHEADERS_ENABLED: "true"
+      Security__BlockFile: /data/blocks.json
+      Security__GeoFile: /geo/country.csv        # optional, see get-country-file.ps1
+      Security__Telegram__BotToken: ${TELEGRAM_BOT_TOKEN:-}      # optional, see set-telegram.sh
+      Security__Telegram__ChatId: ${TELEGRAM_CHAT_ID:-}
+    volumes:
+      - gateway-data:/data
+      - ./geo:/geo:ro
+    depends_on: [hr-api, payroll-service, notification-service]
+    restart: unless-stopped
+    logging: *logging
+
+volumes:
+  sqldata:
+  rabbitdata:
+  caddy-data:
+  gateway-data:
+
+secrets:
+  jwt_private_key:
+    file: ./jwt-private.pem

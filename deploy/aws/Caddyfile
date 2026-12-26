@@ -1,0 +1,26 @@
+# HTTPS certificates are requested and renewed automatically for every address in SITE_ADDRESSES
+# (comma separated, for example "hr.bopta.dev, bopta.dev").
+{$SITE_ADDRESSES} {
+	encode gzip
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		-Server
+	}
+
+	@backend path /api /api/* /connect/* /.well-known/openid-configuration /.well-known/jwks.json /soap/* /swagger /swagger/* /security /security/*
+	handle @backend {
+		reverse_proxy gateway:5080
+	}
+
+	handle {
+		root * /srv/www
+		route {
+			# Hidden files (.git, .env and so on) are never public.
+			@hidden path */.*
+			respond @hidden 404
+			try_files {path} /index.html
+			file_server
+		}
+	}
+}
