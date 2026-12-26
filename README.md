@@ -2,7 +2,7 @@
 
 An HR system for a Cambodian company (employees, attendance, leave approval, payroll) built as a set of
 **ASP.NET Core (.NET 8) services** on **SQL Server**: a REST + SOAP API, two microservices, an API gateway
-and RabbitMQ messaging. The web front end (Angular) is live at https://bopta.dev.
+and RabbitMQ messaging. The whole system runs on AWS and is live at https://bopta.dev (API docs: https://bopta.dev/swagger).
 
 ```mermaid
 flowchart LR
@@ -32,7 +32,9 @@ flowchart LR
 | Basic auth | HTTP Basic client authentication for the SOAP service and partner API |
 | User agents | Sign-in sessions per device (parsed User-Agent), required User-Agent for system callers |
 | Microservices | Database per service, sync REST with OAuth2, async events with outbox + dead-letter queue, gateway |
-| Quality | 43 unit tests + a 39-check end-to-end smoke test, resilience tests (service/broker outages) |
+| Monitoring | Prometheus, Grafana and Loki in `deploy/monitoring`: traffic, errors, speed, and which user or IP address sends each request |
+| API security | Request limit per user and per IP. Page `/security` (built and tested, not on the live server yet): requests by country and IP, attack alerts, blocking: [docs/API-SECURITY.md](docs/API-SECURITY.md) |
+| Quality | 82 unit tests + a 39-check end-to-end smoke test, resilience tests (service/broker outages) |
 | Documentation | [API list](docs/API-LIST.md), [user manual](docs/USER-MANUAL.md), [support runbook](docs/SUPPORT-RUNBOOK.md), [development process](docs/DEVELOPMENT-PROCESS.md), [release plan](docs/RELEASE-PLAN.md) |
 
 Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/AUTHENTICATION.md](docs/AUTHENTICATION.md).
@@ -79,15 +81,31 @@ src/HrApi                 HR API: REST, SOAP, OAuth2 server, stored procedures, 
   Database/Migrations     embedded SQL scripts (tables + stored procedures), applied at startup
 src/PayrollService        salary calculation microservice (versioned policy)
 src/NotificationService   event consumer, notifications DB, email
-src/Gateway               YARP reverse proxy
+src/Gateway               YARP reverse proxy, API security page
 tests/                    xUnit tests per service
 scripts/                  setup-local.ps1, smoke_test.py
+deploy/aws/               CloudFormation, Docker Compose, Caddy and the deploy script for the live server
+deploy/monitoring/        Prometheus, Grafana and Loki with their dashboards and alerts
 docs/                     architecture, auth, database, API list, manuals, process
 ```
 
+## Deploying to AWS
+
+The live system is one EC2 server that runs every service with Docker Compose. Caddy provides HTTPS, only ports 80 and
+443 are open, and deployments go through AWS Systems Manager instead of SSH. The same command creates the server the
+first time and deploys a new version later:
+
+```powershell
+aws login
+pwsh deploy/aws/deploy.ps1 -InstanceType t3.medium -Site 'hr.bopta.dev,bopta.dev'
+```
+
+The script also needs `frontend-built` and `local/sample-data` next to this repository; they are not part of it.
+Costs, first setup and limits: [deploy/aws/README.md](deploy/aws/README.md).
+
 ## Deploying the HR API alone
 
-The HR API still runs on its own (as on Cloud Run today): without `Payroll:ServiceUrl` it calculates payroll
+The HR API still runs on its own (as on Cloud Run until December 2026): without `Payroll:ServiceUrl` it calculates payroll
 in-process, without `Messaging:Enabled` it raises no events, and with only `Auth:SigningKey` it signs HS256 tokens.
 
 ```powershell

@@ -6,6 +6,8 @@ Status: **Live** = in production at bopta.dev; **Done** = built and tested on br
 
 Auth column: **User** = user JWT (permission noted); **Client** = OAuth2 client token or HTTP Basic with the scope; **-** = anonymous.
 
+Every signed-in user may send 300 requests per minute to the HR API; more gets **429** with `Retry-After` (Live).
+
 ## Authentication
 
 | Method | Path | Auth | Purpose | Status |
@@ -27,7 +29,7 @@ Auth column: **User** = user JWT (permission noted); **Client** = OAuth2 client 
 | Method | Path | Auth | Purpose | Status |
 |---|---|---|---|---|
 | GET | /api/dashboard | User | Counts, payroll total*, recent activity* (*HR only) | Live |
-| GET/POST/PUT/DELETE | /api/employees[/{id}] | User: employees.read / .write | Employee records | Live |
+| GET/POST/PUT/DELETE | /api/employees[/{id}] | User: employees.read / .write | Employee records. DELETE, or status Inactive/Resigned, also blocks sign-in and ends all sessions | Live |
 | GET | /api/employees/password-reset-requests | User: employees.write | Pending self-service reset requests | Live |
 | POST | /api/employees/{id}/reset-password | User: employees.write | Temporary password (revokes sessions, notifies) | Live (+events: Done) |
 | GET | /api/attendance | User | Attendance (own, or all with attendance.read) | Live |

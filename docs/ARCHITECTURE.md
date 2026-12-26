@@ -53,6 +53,11 @@ stored-procedure scripts are repeatable). See [DATABASE.md](DATABASE.md).
 - Health: `GET /api/health` (liveness), `GET /health/ready` on the HR API (database + RabbitMQ),
   `GET /health` on each microservice, `GET /gateway/health`.
 
+- Request log: the HR API sends one record per request (who, IP address, device, API address, answer, time) to Loki with
+  OpenTelemetry; Grafana shows it on "Who uses the API". Kept 7 days, because it holds personal data. No bodies, query strings
+  or tokens. If Loki is down, records are dropped and requests are not affected. Sign-ins that the gateway refuses, and calls to
+  the Notification service, are not in it. Setting: `AccessLog:Endpoint` (empty = off).
+
 ## Trade-offs (deliberate)
 
 - **User tokens in the Notification service** are validated by signature and expiry only; the HR API additionally

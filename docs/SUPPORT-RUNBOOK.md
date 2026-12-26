@@ -32,6 +32,23 @@ docker compose logs gateway hr-api notification-service --since 30m | Select-Str
 | Partner gets 400 `user_agent_required` | Integration sends no User-Agent | Ask them to send e.g. `User-Agent: core-banking/4.2` |
 | Partner gets 401 `invalid_client` / 403 | Wrong secret / missing scope | `SELECT ClientId, Scopes, IsActive, LastUsedAt FROM ApiClients` |
 | 429 at sign-in | Gateway rate limit (10/min per IP) | Wait a minute; if a whole office shares one IP, raise `RateLimits:AuthPerMinute` |
+| 429 "Too many requests" after sign-in | One user sent more than 300 requests in a minute (HR API, `RateLimits:UserPerMinute`, 0 = off) | See "A user account sends spam or is stolen" |
+
+## A user account sends spam or is stolen
+
+1. **Find who**: Grafana -> **Who uses the API** shows the user, IP address, API address and answer. Without Grafana: the audit list ("Too many requests") or the HR API log. Both show the user id and IP address, at most once per user every 10 minutes.
+
+   ```powershell
+   docker compose logs hr-api --since 30m | Select-String "requests in a minute"
+   ```
+2. **Stop it**: Employees -> **Deactivate**. Sign-in is blocked and all sessions end at once. If the person must keep working, use
+   **Reset password** instead, and give them the new password in person.
+3. **Check** the audit list for what the account changed, and correct it.
+4. **Give access back**: Edit -> status **Active**, then **Reset password**. Do not skip the reset: the old password would work again.
+
+Status Inactive or Resigned blocks sign-in; Active or OnLeave does not. HR Admins cannot deactivate themselves.
+Limit: the Notification service checks only the token's signature, so an old token can still read that person's own notifications
+until it expires (60 minutes at most). The per-user request limit does not cover that service either.
 
 ## Managing API clients
 
