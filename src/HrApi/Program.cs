@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Data.SqlClient;
 using Microsoft.OpenApi.Models;
 using SoapCore;
+using Prometheus;
 
 // Local SQL Server may negotiate TLS < 1.2; Encrypt=False + this switch removes the console warning.
 AppContext.SetSwitch("Switch.Microsoft.Data.SqlClient.SuppressInsecureTLSWarning", true);
@@ -19,6 +20,8 @@ JwtKeyProvider.EnsureConfigured(config);
 // Cloud Run injects PORT; fall back to the original 5088 locally.
 var port = Environment.GetEnvironmentVariable("PORT") is { Length: > 0 } envPort ? envPort : "5088";
 builder.WebHost.UseUrls($"http://0.0.0.0:{port}");
+
+builder.AddAccessLog();
 
 builder.Services.AddControllers()
     .AddJsonOptions(options =>
@@ -103,6 +106,7 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
                 var repository = context.HttpContext.RequestServices.GetRequiredService<IHrRepository>();
                 if (repository.AuthorizeSession(user.UserId, user.SecurityStamp, idleMinutes) != SessionCheckResult.Allowed)
                 {
+                    AccessLog.SetWho(context.HttpContext, user.Email, "session ended");
                     context.Fail("Session is no longer valid.");
                 }
 
@@ -129,6 +133,8 @@ builder.Services.AddAuthorization(options =>
             .RequireAssertion(c => ClaimsUser.IsClient(c.User) && ClaimsUser.HasScope(c.User, scope)));
     }
 });
+
+builder.Services.AddUserRateLimit(config);
 
 // Behind the API gateway the client IP/host arrive in X-Forwarded-* headers. Only trust them when enabled
 // (the gateway is the only way in on that network).
@@ -217,6 +223,13 @@ catch (SqlException exception)
 
 if (trustForwardedHeaders) app.UseForwardedHeaders();
 
+// Prometheus: counts and times every request, and shows the numbers on /metrics. The gateway has no route to
+// /metrics, so only the monitoring containers on the internal network can read it (see deploy/monitoring).
+Prometheus.Metrics.SuppressDefaultMetrics(new Prometheus.SuppressDefaultMetricOptions { SuppressEventCounters = true, SuppressMeters = true });
+app.UseHttpMetrics();
+app.MapMetrics().AllowAnonymous();
+app.UseAccessLog();
+
 // Last-resort handler for errors outside the controllers' own try/catch: log it, return generic JSON.
 app.UseExceptionHandler(errorApp => errorApp.Run(async context =>
 {
@@ -275,6 +288,7 @@ app.UseWhen(
     }));
 
 app.UseAuthentication();
+app.UseRateLimiter();   // per user, so it must come after authentication
 app.UseAuthorization();
 
 // SOAP calls (not the WSDL) need Basic or Bearer client credentials with the hr.soap scope.

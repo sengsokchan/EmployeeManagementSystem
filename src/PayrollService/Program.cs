@@ -2,6 +2,7 @@ using HrPlatform.Payroll;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Extensions.Options;
 using Microsoft.OpenApi.Models;
+using Prometheus;
 
 // Payroll microservice: owns the salary rules. Stateless; called by the HR API with an OAuth2 client token
 // (scope "payroll.calculate") that it validates against the HR API's public keys (JWKS) - it holds no secrets.
@@ -38,6 +39,11 @@ builder.Services.AddSwaggerGen(o =>
 });
 
 var app = builder.Build();
+// Prometheus: counts and times every request, and shows the numbers on /metrics. The gateway has no route to
+// /metrics, so only the monitoring containers on the internal network can read it (see deploy/monitoring).
+Prometheus.Metrics.SuppressDefaultMetrics(new Prometheus.SuppressDefaultMetricOptions { SuppressEventCounters = true, SuppressMeters = true });
+app.UseHttpMetrics();
+app.MapMetrics().AllowAnonymous();
 app.UseSwagger(o => o.RouteTemplate = "payroll-service/swagger/{documentName}/swagger.json");
 app.UseSwaggerUI(o =>
 {

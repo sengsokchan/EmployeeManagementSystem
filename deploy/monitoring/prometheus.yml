@@ -1,0 +1,35 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files: [alerts.yml]
+
+scrape_configs:
+  - job_name: hr-api
+    static_configs: [{ targets: ["hr-api:5088"] }]
+  - job_name: payroll-service
+    static_configs: [{ targets: ["payroll-service:5090"] }]
+  - job_name: notification-service
+    static_configs: [{ targets: ["notification-service:5092"] }]
+
+  - job_name: loki
+    static_configs: [{ targets: ["loki:3100"] }]
+    metric_relabel_configs:
+      - { source_labels: [__name__], regex: "process_.*|loki_discarded_samples_total", action: keep }
+
+  - job_name: rabbitmq
+    metrics_path: /metrics/per-object              # one number per queue
+    static_configs: [{ targets: ["rabbitmq:15692"] }]
+    metric_relabel_configs:
+      - { source_labels: [__name__], regex: "rabbitmq_queue_(messages|messages_ready|messages_unacked|consumers)", action: keep }
+
+  - job_name: website                              # the public address, checked from outside
+    scrape_interval: 30s
+    metrics_path: /probe
+    params: { module: [https_ok] }
+    static_configs:
+      - targets: ["https://hr.bopta.dev/api/health", "https://bopta.dev/api/health"]
+    relabel_configs:
+      - { source_labels: [__address__], target_label: __param_target }
+      - { source_labels: [__param_target], target_label: instance }
+      - { target_label: __address__, replacement: "blackbox:9115" }

@@ -19,6 +19,7 @@ public sealed class AuthController(IAuthService service) : ControllerBase
     public IActionResult Login(LoginRequest request)
     {
         var result = service.Login(request, HttpContext.ClientInfo());
+        AccessLog.SetWho(HttpContext, request.Email, result.Status == LoginResultStatus.Success ? null : "sign-in failed");
         Response.Headers.CacheControl = "no-store";
         return result.Status switch
         {

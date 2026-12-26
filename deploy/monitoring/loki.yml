@@ -1,0 +1,35 @@
+# Loki keeps the request log of the HR API (who, IP address, address called, answer) for 7 days.
+# No sign-in: it has no public port, only containers on the internal network can reach it.
+auth_enabled: false
+
+server:
+  http_listen_port: 3100
+  log_level: warn
+
+common:
+  path_prefix: /loki
+  replication_factor: 1
+  ring: { kvstore: { store: inmemory } }
+  storage: { filesystem: { chunks_directory: /loki/chunks, rules_directory: /loki/rules } }
+
+schema_config:
+  configs:
+    - from: "2026-01-01"
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index: { prefix: index_, period: 24h }
+
+compactor:
+  working_directory: /loki/compactor
+  retention_enabled: true
+  delete_request_store: filesystem
+
+limits_config:
+  retention_period: 168h                # it holds names and IP addresses: personal data, so not longer than needed
+  ingestion_rate_mb: 0.1                # about 300 requests per second; more is dropped, so an attack cannot fill the disk
+  ingestion_burst_size_mb: 2
+  max_query_series: 10000
+  volume_enabled: false
+
+analytics: { reporting_enabled: false }

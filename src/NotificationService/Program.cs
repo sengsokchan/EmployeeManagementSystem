@@ -2,6 +2,7 @@ using System.Text;
 using HrPlatform.Notifications;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.OpenApi.Models;
+using Prometheus;
 
 // Notification microservice: listens to HR events on RabbitMQ, stores in-app notifications in its own database
 // and sends email. People read their notifications with the same JWT they got from the HR API.
@@ -64,6 +65,11 @@ for (var attempt = 1; ; attempt++)
     }
 }
 
+// Prometheus: counts and times every request, and shows the numbers on /metrics. The gateway has no route to
+// /metrics, so only the monitoring containers on the internal network can read it (see deploy/monitoring).
+Prometheus.Metrics.SuppressDefaultMetrics(new Prometheus.SuppressDefaultMetricOptions { SuppressEventCounters = true, SuppressMeters = true });
+app.UseHttpMetrics();
+app.MapMetrics().AllowAnonymous();
 app.UseSwagger(o => o.RouteTemplate = "notification-service/swagger/{documentName}/swagger.json");
 app.UseSwaggerUI(o =>
 {

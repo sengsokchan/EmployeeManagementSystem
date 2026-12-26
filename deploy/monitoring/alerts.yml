@@ -1,0 +1,39 @@
+# Shown on the Alerts page of Prometheus. They do not send messages: that needs Alertmanager.
+groups:
+  - name: hr-platform
+    rules:
+      - alert: WebsiteDown
+        expr: probe_success{job="website"} == 0
+        for: 2m
+        annotations: { summary: "{{ $labels.instance }} does not answer correctly" }
+      - alert: ServiceDown
+        expr: up == 0
+        for: 2m
+        annotations: { summary: "{{ $labels.job }} is down" }
+      - alert: ManyServerErrors
+        expr: |
+          sum by (job) (rate(http_requests_received_total{code=~"5.."}[5m]))
+            / sum by (job) (rate(http_requests_received_total[5m])) > 0.05
+        for: 5m
+        annotations: { summary: "More than 5% of the requests to {{ $labels.job }} fail" }
+      - alert: ApiSlow
+        expr: histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job="hr-api", endpoint!~".*health.*|/metrics"}[5m]))) > 1
+        for: 5m
+        annotations: { summary: "The slowest 5% of API requests take more than 1 second" }
+      - alert: ManyFailedSignIns
+        # increase() alone misses the first answers of a new kind, so new series are added with their full value.
+        expr: |
+          sum((http_requests_received_total{job="hr-api", controller="Auth", action="Login", code=~"401|423|429"} unless http_requests_received_total{job="hr-api", controller="Auth", action="Login", code=~"401|423|429"} offset 5m)
+            or (increase(http_requests_received_total{job="hr-api", controller="Auth", action="Login", code=~"401|423|429"}[5m]) and http_requests_received_total{job="hr-api", controller="Auth", action="Login", code=~"401|423|429"} offset 5m)) > 20
+        annotations: { summary: "More than 20 failed sign-ins in 5 minutes" }
+      - alert: MessagesWaiting
+        expr: rabbitmq_queue_messages_ready{queue="notification-service.events"} > 20
+        for: 5m
+        annotations: { summary: "RabbitMQ messages are not being processed" }
+      - alert: FailedMessages
+        expr: rabbitmq_queue_messages_ready{queue="notification-service.events.dlq"} > 0
+        annotations: { summary: "There are messages in the failed (dead-letter) queue" }
+      - alert: CertificateExpiresSoon
+        expr: probe_ssl_earliest_cert_expiry - time() < 14 * 86400
+        for: 1h
+        annotations: { summary: "The HTTPS certificate of {{ $labels.instance }} expires in less than 14 days" }

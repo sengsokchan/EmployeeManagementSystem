@@ -427,8 +427,7 @@ public sealed class SqlHrRepository : IHrRepository, ILeaveDecisionRepository
         var existing = Employees.FirstOrDefault(e => e.Id == id);
         if (existing is null) return null;
 
-        Execute(
-            _usesLegacyEmployeeColumns
+        var update = _usesLegacyEmployeeColumns
                 ? """
                   UPDATE Employees
                   SET FullName = @FullName,
@@ -467,7 +466,9 @@ public sealed class SqlHrRepository : IHrRepository, ILeaveDecisionRepository
                       BasicSalary = @BasicSalary,
                       UpdatedAt = SYSUTCDATETIME()
                   WHERE Id = @Id
-                  """,
+                  """;
+        Execute(
+            WithAccountSync(update),
             EmployeeParameters(request, existing.EmployeeCode).Append(new SqlParameter("@Id", id)).ToArray());
 
         InvalidateCachedLists();
@@ -477,13 +478,34 @@ public sealed class SqlHrRepository : IHrRepository, ILeaveDecisionRepository
     public Employee? DeactivateEmployee(int id)
     {
         Execute(
-            _usesLegacyEmployeeColumns
-                ? "UPDATE Employees SET Status = 'Inactive' WHERE Id = @Id"
-                : "UPDATE Employees SET Status = 'Inactive', UpdatedAt = SYSUTCDATETIME() WHERE Id = @Id",
-            new SqlParameter("@Id", id));
+            WithAccountSync(_usesLegacyEmployeeColumns
+                ? "UPDATE Employees SET Status = @Status WHERE Id = @Id"
+                : "UPDATE Employees SET Status = @Status, UpdatedAt = SYSUTCDATETIME() WHERE Id = @Id"),
+            new SqlParameter("@Id", id),
+            new SqlParameter("@Status", EmployeeStatus.Inactive.ToString()));
         InvalidateCachedLists();
         return Employees.FirstOrDefault(e => e.Id == id);
     }
+
+    /// <summary>
+    /// Runs an employee update (parameters @Id and @Status) and switches the login account in the same transaction.
+    /// Inactive/Resigned blocks it; the new security stamp stops tokens that were already issued. The account is only
+    /// switched on again when the employee comes back from Inactive/Resigned, so a normal edit never unblocks anyone.
+    /// </summary>
+    private static string WithAccountSync(string employeeUpdate) =>
+        $"""
+        SET XACT_ABORT ON;
+        BEGIN TRANSACTION;
+        DECLARE @OldStatus NVARCHAR(40) = (SELECT Status FROM Employees WITH (UPDLOCK) WHERE Id = @Id);
+
+        {employeeUpdate};
+
+        IF @Status IN (N'Inactive', N'Resigned')
+            UPDATE Users SET IsActive = 0, SecurityStamp = CONVERT(NVARCHAR(64), NEWID()) WHERE EmployeeId = @Id AND IsActive = 1;
+        ELSE IF @OldStatus IN (N'Inactive', N'Resigned')
+            UPDATE Users SET IsActive = 1, SecurityStamp = CONVERT(NVARCHAR(64), NEWID()) WHERE EmployeeId = @Id AND IsActive = 0;
+        COMMIT TRANSACTION;
+        """;
 
     public UserAccount CreateUserAccount(int employeeId, int roleId, string email, string passwordHash, bool mustChangePassword)
     {

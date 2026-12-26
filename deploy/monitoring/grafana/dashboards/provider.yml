@@ -1,0 +1,5 @@
+apiVersion: 1
+providers:
+  - name: hr-platform
+    type: file
+    options: { path: /etc/grafana/provisioning/dashboards }
